@@ -119,6 +119,12 @@ async function mutate(
   }
 }
 
+const roomImages: Record<RoomType, string> = {
+  SUITE: "/images/collection-coastal.jpg",
+  DOUBLE: "/images/collection-boutique.jpg",
+  SIMPLE: "/images/collection-spa.jpg",
+};
+
 function RoomCard({
   room,
   dates,
@@ -129,47 +135,88 @@ function RoomCard({
   onBook: (room: Room) => void;
 }) {
   const nights = dayCount(dates.checkIn, dates.checkOut);
+  const photo = roomImages[room.type] ?? "/images/collection-boutique.jpg";
   return (
     <article className="room-card">
-      <div className={`room-photo room-${room.type.toLowerCase()}`}><div className="room-photo-label">{room.view || "Séjour élégant"}</div><span className="room-type">{room.type}</span></div>
+      <div className="room-photo">
+        <img src={photo} alt={`${room.type} ${room.number || room.id}`} loading="lazy" />
+        <div className="room-photo-overlay" />
+        <div className="room-photo-label">{room.view || "Séjour d’exception"}</div>
+        <span className={`room-type room-type-${room.type.toLowerCase()}`}>{room.type}</span>
+      </div>
       <div className="room-content">
-        <div className="room-card-heading"><div><span className="eyebrow">CHAMBRE {room.number || room.id}</span><h3>{room.type === "SUITE" ? "Suite signature" : room.type === "DOUBLE" ? "Chambre double" : "Chambre simple"}</h3></div><span className="capacity-label"><Users size={15} /> {room.capacity} pers.</span></div>
+        <div className="room-card-heading">
+          <div>
+            <span className="eyebrow">CHAMBRE {room.number || room.id}</span>
+            <h3>{room.type === "SUITE" ? "Suite signature" : room.type === "DOUBLE" ? "Chambre double" : "Chambre simple"}</h3>
+          </div>
+          <span className="capacity-label"><Users size={15} /> {room.capacity} pers.</span>
+        </div>
         <p className="room-description">{room.amenities?.slice(0, 3).join(" · ") || "Confort raffiné, accueil chaleureux et tout le nécessaire pour votre séjour."}</p>
         {room.amenities && room.amenities.length > 3 && <div className="amenity-list">{room.amenities.slice(0, 5).map((amenity) => <span key={amenity}>{amenity}</span>)}</div>}
-        <div className="room-card-footer"><div><strong>{formatMoney(room.pricePerNight)}</strong><span> / nuit · {formatMoney(room.pricePerNight * nights)} au total</span>{room.basePricePerNight > room.pricePerNight && <small>Tarif de base {formatMoney(room.basePricePerNight)}</small>}</div><Button className="primary-button compact-button" onClick={() => onBook(room)}>Réserver <ChevronRight size={16} /></Button></div>
+        <div className="room-card-footer">
+          <div>
+            <strong>{formatMoney(room.pricePerNight)}</strong>
+            <span> / nuit · {formatMoney(room.pricePerNight * nights)} au total</span>
+            {room.basePricePerNight > room.pricePerNight && <small>Tarif de base {formatMoney(room.basePricePerNight)}</small>}
+          </div>
+          <Button className="primary-button compact-button" onClick={() => onBook(room)}>
+            Réserver <ChevronRight size={16} />
+          </Button>
+        </div>
       </div>
     </article>
   );
 }
 
-export function BookingPage({ user, notify, onChanged }: Props & { user: User }) {
+export type InitialBookingSearch = {
+  checkIn?: string;
+  checkOut?: string;
+  type?: string;
+  minCapacity?: string;
+  clientId?: string;
+  autoSearch?: boolean;
+  nonce?: number;
+};
+
+export function BookingPage({
+  user,
+  notify,
+  onChanged,
+  initialSearch,
+  onRequireAuth,
+}: Props & {
+  user: User | null;
+  initialSearch?: InitialBookingSearch;
+  onRequireAuth?: () => void;
+}) {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [suggestions, setSuggestions] = useState<Recommendation[]>([]);
   const [profileSummary, setProfileSummary] = useState("");
   const [searched, setSearched] = useState(false);
   const [loading, setLoading] = useState(false);
   const [searchError, setSearchError] = useState("");
-  const [dates, setDates] = useState({ checkIn: localDate(1), checkOut: localDate(2) });
-  const [criteria, setCriteria] = useState<{ type?: string; minCapacity?: string; guests?: string; clientId?: string }>({});
+  const [dates, setDates] = useState({
+    checkIn: initialSearch?.checkIn || localDate(1),
+    checkOut: initialSearch?.checkOut || localDate(2),
+  });
+  const [criteria, setCriteria] = useState<{ type?: string; minCapacity?: string; guests?: string; clientId?: string }>({
+    type: initialSearch?.type || "",
+    minCapacity: initialSearch?.minCapacity || "1",
+    guests: initialSearch?.minCapacity || "1",
+    clientId: user?.clientId || initialSearch?.clientId || "",
+  });
 
-  async function search(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const checkIn = String(form.get("checkIn") ?? "");
-    const checkOut = String(form.get("checkOut") ?? "");
-    const type = String(form.get("type") ?? "");
-    const minCapacity = String(form.get("minCapacity") ?? "");
-    const clientId = user.clientId || String(form.get("clientId") ?? "");
-    const guests = minCapacity;
-    if (checkOut <= checkIn) {
+  async function runSearch(next: { checkIn: string; checkOut: string; type: string; minCapacity: string; clientId: string }) {
+    if (next.checkOut <= next.checkIn) {
       setSearchError("La date de départ doit être postérieure à la date d’arrivée.");
       return;
     }
-    const params = new URLSearchParams({ checkIn, checkOut });
-    if (type) params.set("type", type);
-    if (minCapacity) params.set("minCapacity", minCapacity);
-    setDates({ checkIn, checkOut });
-    setCriteria({ type, minCapacity, guests, clientId });
+    const params = new URLSearchParams({ checkIn: next.checkIn, checkOut: next.checkOut });
+    if (next.type) params.set("type", next.type);
+    if (next.minCapacity) params.set("minCapacity", next.minCapacity);
+    setDates({ checkIn: next.checkIn, checkOut: next.checkOut });
+    setCriteria({ type: next.type, minCapacity: next.minCapacity, guests: next.minCapacity, clientId: next.clientId });
     setLoading(true);
     setSearchError("");
     setSuggestions([]);
@@ -183,6 +230,30 @@ export function BookingPage({ user, notify, onChanged }: Props & { user: User })
     } finally {
       setLoading(false);
     }
+  }
+
+  useEffect(() => {
+    if (!initialSearch?.autoSearch) return;
+    const next = {
+      checkIn: initialSearch.checkIn || localDate(1),
+      checkOut: initialSearch.checkOut || localDate(2),
+      type: initialSearch.type || "",
+      minCapacity: initialSearch.minCapacity || "1",
+      clientId: user?.clientId || initialSearch.clientId || "",
+    };
+    void runSearch(next);
+  }, [initialSearch?.nonce]);
+
+  async function search(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    await runSearch({
+      checkIn: String(form.get("checkIn") ?? ""),
+      checkOut: String(form.get("checkOut") ?? ""),
+      type: String(form.get("type") ?? ""),
+      minCapacity: String(form.get("minCapacity") ?? ""),
+      clientId: user?.clientId || String(form.get("clientId") ?? ""),
+    });
   }
 
   async function loadRecommendations() {
@@ -205,6 +276,11 @@ export function BookingPage({ user, notify, onChanged }: Props & { user: User })
   }
 
   function book(room: Room) {
+    if (!user) {
+      notify({ message: "Connectez-vous ou créez un compte pour finaliser votre réservation.", tone: "error" });
+      onRequireAuth?.();
+      return;
+    }
     if (!user.clientId && !criteria.clientId) {
       notify({ message: "Saisissez l’identifiant du client avant de réserver.", tone: "error" });
       return;
@@ -220,6 +296,11 @@ export function BookingPage({ user, notify, onChanged }: Props & { user: User })
   }
 
   async function joinWaitlist() {
+    if (!user) {
+      notify({ message: "Connectez-vous pour rejoindre la liste d’attente.", tone: "error" });
+      onRequireAuth?.();
+      return;
+    }
     if (!user.clientId && !criteria.clientId) {
       notify({ message: "Saisissez l’identifiant du client pour rejoindre la liste.", tone: "error" });
       return;
@@ -238,13 +319,13 @@ export function BookingPage({ user, notify, onChanged }: Props & { user: User })
   return (
     <div className="content-stack">
       <section className="search-panel">
-        <div className="panel-heading"><div><span className="eyebrow">TROUVEZ VOTRE REFUGE</span><h2>Quand souhaitez-vous partir ?</h2></div><span className="search-panel-icon"><CalendarDays size={20} /></span></div>
-        <form className="search-form" onSubmit={search}>
+        <div className="panel-heading"><div><span className="eyebrow">TROUVEZ VOTRE REFUGE</span><h2>Quand souhaitez-vous séjourner ?</h2></div><span className="search-panel-icon"><CalendarDays size={20} /></span></div>
+        <form key={`booking-form-${initialSearch?.nonce ?? 0}`} className="search-form" onSubmit={search}>
           <Field label="Arrivée"><Input name="checkIn" type="date" min={localDate()} defaultValue={dates.checkIn} required /></Field>
           <Field label="Départ"><Input name="checkOut" type="date" min={localDate(1)} defaultValue={dates.checkOut} required /></Field>
-          <SelectField label="Type de chambre" name="type" options={roomTypeOptions} />
-          <Field label="Voyageurs"><Input name="minCapacity" type="number" min={1} max={12} placeholder="1" defaultValue="1" /></Field>
-          {!user.clientId && <Field label="ID client" hint="Pour réserver au nom d’un client"><Input name="clientId" placeholder="UUID du client" /></Field>}
+          <SelectField label="Type de chambre" name="type" options={roomTypeOptions} defaultValue={criteria.type} />
+          <Field label="Voyageurs"><Input name="minCapacity" type="number" min={1} max={12} placeholder="1" defaultValue={criteria.minCapacity || "1"} /></Field>
+          {user && !user.clientId && <Field label="ID client" hint="Pour réserver au nom d’un client"><Input name="clientId" placeholder="UUID du client" defaultValue={criteria.clientId} /></Field>}
           <Button type="submit" className="primary-button search-button" disabled={loading}>{loading ? <Spinner size="sm" /> : <CalendarDays size={17} />} Rechercher</Button>
         </form>
         <div className="search-assurance"><ShieldCheck size={15} /> Disponibilités et prix mis à jour en temps réel</div>
